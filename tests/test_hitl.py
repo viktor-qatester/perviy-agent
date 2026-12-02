@@ -100,6 +100,71 @@ class HitlTests(unittest.IsolatedAsyncioTestCase):
             f"{HITL_CALLBACK_APPROVE}:{state.draft_id}",
         )
 
+    def _text_update(self, text: str):
+        message = SimpleNamespace(text=text, reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=123),
+            message=message,
+        )
+        return update, message
+
+    async def test_edit_text_does_not_wipe_partial_publish(self):
+        state = BotState()
+        state.set_pending("a" * 4000 + "\n" + "b" * 1000)
+        state.published_chunks = 1
+        state.start_edit()
+        state.save(self.settings.bot_state_file)
+        draft_id = state.draft_id
+        digest = state.pending_digest
+
+        update, message = self._text_update("замени черновик")
+        await handlers.on_text(update, self.context)
+
+        saved = BotState.load(self.settings.bot_state_file)
+        self.assertEqual(saved.pending_digest, digest)
+        self.assertEqual(saved.published_chunks, 1)
+        self.assertEqual(saved.draft_id, draft_id)
+        self.assertEqual(saved.mode, "edit")
+        message.reply_text.assert_awaited_once()
+        self.assertIn("уже опубликована", message.reply_text.await_args.args[0])
+
+    async def test_edit_mode_still_replaces_draft_when_nothing_published(self):
+        state = BotState()
+        state.set_pending("original")
+        state.start_edit()
+        state.save(self.settings.bot_state_file)
+
+        update, message = self._text_update("new digest text")
+        await handlers.on_text(update, self.context)
+
+        saved = BotState.load(self.settings.bot_state_file)
+        self.assertEqual(saved.pending_digest, "new digest text")
+        self.assertEqual(saved.published_chunks, 0)
+        self.assertIsNone(saved.mode)
+        self.assertTrue(saved.draft_id)
+        self.assertNotEqual(saved.draft_id, state.draft_id)
+        message.reply_text.assert_awaited_once()
+        self.assertIn("Черновик обновлён", message.reply_text.await_args.args[0])
+
+    async def test_approve_from_edit_mode_partial_failure_clears_edit_mode(self):
+        state = BotState()
+        state.set_pending("a" * 4000 + "\n" + "b" * 1000)
+        state.start_edit()
+        state.save(self.settings.bot_state_file)
+        callback_data = f"{HITL_CALLBACK_APPROVE}:{state.draft_id}"
+        self.bot.send_message.side_effect = [None, RuntimeError("network")]
+
+        update, query = self.callback(callback_data)
+        await handlers.on_callback(update, self.context)
+
+        saved = BotState.load(self.settings.bot_state_file)
+        self.assertEqual(saved.draft_id, state.draft_id)
+        self.assertEqual(saved.published_chunks, 1)
+        self.assertIsNone(saved.mode)
+        self.assertTrue(saved.pending_digest)
+        query.message.reply_text.assert_awaited()
+        self.assertIn("прервалась", query.message.reply_text.await_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()

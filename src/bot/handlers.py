@@ -216,6 +216,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     async with _state_lock:
         state = _load_state(settings)
         if state.mode == "edit":
+            if state.published_chunks:
+                # set_pending() would mint a new draft_id and reset published_chunks,
+                # abandoning chunks already posted to the channel.
+                await update.message.reply_text(
+                    "Часть дайджеста уже опубликована. Нажмите ✅ Опубликовать, чтобы закончить."
+                )
+                return
             state.set_pending(text)
             _save_state(settings, state)
             await update.message.reply_text(
@@ -321,6 +328,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
 
         digest_text = state.pending_digest
+        if state.mode == "edit":
+            # Approve from edit mode: do not leave mode=edit after a partial send,
+            # or the next text message would replace the in-flight draft.
+            state.mode = None
+            _save_state(settings, state)
         try:
             await _publish_digest_to_channel(
                 context,
