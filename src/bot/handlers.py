@@ -338,7 +338,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         state.clear_pending()
         _save_state(settings, state)
-        await query.edit_message_reply_markup(reply_markup=None)
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            # Draft message may be deleted or older than Telegram's edit window.
+            # Publish already succeeded; do not fail the handler or the admin
+            # will assume it didn't and /digest the same text into the channel.
+            logger.exception("Failed to remove HITL keyboard after publish")
         try:
             _write_approval_log(settings, digest_text)
         except OSError:

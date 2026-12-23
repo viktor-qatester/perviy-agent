@@ -100,6 +100,31 @@ class HitlTests(unittest.IsolatedAsyncioTestCase):
             f"{HITL_CALLBACK_APPROVE}:{state.draft_id}",
         )
 
+    async def test_publish_still_confirms_when_keyboard_edit_fails(self):
+        """Channel send succeeded; removing buttons must not hide that from the admin.
+
+        Telegram rejects edits after 48h or if the draft message was deleted.
+        An uncaught error after clear_pending() looks like a failed publish, so the
+        admin runs /digest and posts the same digest to the channel again.
+        """
+        state = BotState()
+        state.set_pending("digest body")
+        state.save(self.settings.bot_state_file)
+        update, query = self.callback(f"{HITL_CALLBACK_APPROVE}:{state.draft_id}")
+        query.edit_message_reply_markup.side_effect = RuntimeError(
+            "Bad Request: message can't be edited"
+        )
+
+        await handlers.on_callback(update, self.context)
+
+        saved = BotState.load(self.settings.bot_state_file)
+        self.assertFalse(saved.pending_digest)
+        self.assertEqual(saved.published_chunks, 0)
+        self.bot.send_message.assert_awaited_once()
+        self.assertEqual(self.bot.send_message.await_args.kwargs["text"], "digest body")
+        query.message.reply_text.assert_awaited()
+        self.assertIn("опубликован", query.message.reply_text.await_args.args[0])
+
 
 if __name__ == "__main__":
     unittest.main()
